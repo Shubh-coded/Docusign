@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DocuFree Mobile</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+    <style>
+        /* Force the signature canvas to sit on top of the PDF */
+        #workspace { position: relative; display: inline-block; box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1); }
+        #pdf-layer { display: block; border: 1px solid #e2e8f0; }
+        #sig-layer { position: absolute; top: 0; left: 0; cursor: crosshair; touch-action: none; }
+    </style>
+</head>
+<body class="bg-slate-100 font-sans pb-20">
+
+    <div class="bg-white p-4 shadow flex justify-between items-center sticky top-0 z-50">
+        <h1 class="font-bold text-lg text-slate-800">Docu<span class="text-blue-600">Free</span></h1>
+        <div id="actions" class="hidden gap-2">
+            <button onclick="clearSignature()" class="text-red-500 text-sm font-medium px-2">Clear</button>
+            <button onclick="downloadPDF()" class="bg-green-600 text-white px-4 py-2 rounded shadow text-sm font-bold">Download</button>
+        </div>
+        <div id="upload-btn">
+            <label class="bg-blue-600 text-white px-4 py-2 rounded shadow text-sm font-bold cursor-pointer">
+                Upload PDF
+                <input type="file" id="file-input" class="hidden" accept="application/pdf">
+            </label>
+        </div>
+    </div>
+
+    <div class="flex justify-center mt-6 px-2">
+        <div id="workspace" class="hidden bg-white">
+            <canvas id="pdf-layer"></canvas>
+            <canvas id="sig-layer"></canvas>
+        </div>
+        <div id="placeholder" class="mt-10 text-slate-400 text-center">
+            <p class="text-xl">📄</p>
+            <p>Upload a PDF to start signing.</p>
+        </div>
+    </div>
+
+    <script>
+        // Setup PDF.js Worker
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        let pdfDoc = null;
+        let pdfBytes = null;
+        let scale = 1.0; // Mobile scale
+        let isDrawing = false;
+        
+        // DOM Elements
+        const fileInput = document.getElementById('file-input');
+        const pdfCanvas = document.getElementById('pdf-layer');
+        const sigCanvas = document.getElementById('sig-layer');
+        const workspace = document.getElementById('workspace');
+        const placeholder = document.getElementById('placeholder');
+        const actionButtons = document.getElementById('actions');
+        const uploadBtn = document.getElementById('upload-btn');
+        
+        const pdfCtx = pdfCanvas.getContext('2d');
+        const sigCtx = sigCanvas.getContext('2d');
+
+        // 1. Handle File Upload
+        fileInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            // Read file
+            const arrayBuffer = await file.arrayBuffer();
+            pdfBytes = arrayBuffer;
+            
+            // Load PDF for Rendering
+            const loadingTask = pdfjsLib.getDocument(arrayBuffer);
+            const pdf = await loadingTask.promise;
+            const page = await pdf.getPage(1); // Render Page 1
+
+            // Calculate Scale for Mobile Screen
+            const viewport = page.getViewport({ scale: 1.0 });
+            const screenWidth = window.innerWidth - 30; // 30px padding
+            scale = screenWidth / viewport.width;
+            if(scale > 1.5) scale = 1.5; // Limit max size
+
+            const scaledViewport = page.getViewport({ scale: scale });
+
+            // Resize Canvases
+            pdfCanvas.width = scaledViewport.width;
+            pdfCanvas.height = scaledViewport.height;
+            sigCanvas.width = scaledViewport.width;
+            sigCanvas.height = scaledViewport.height;
+
+            // Render PDF
+            await page.render({ canvasContext: pdfCtx, viewport: scaledViewport }).promise;
+
+            // Update UI
+            workspace.classList.remove('hidden');
+            placeholder.classList.add('hidden');
+            actionButtons.classList.remove('hidden');
+            actionButtons.classList.add('flex');
+            uploadBtn.classList.add('hidden');
+
+            setupSignaturePad();
+        });
+
+        // 2. Signature Logic (Drawing on the top canvas)
+        function setupSignaturePad() {
+            sigCtx.strokeStyle = "blue";
+            sigCtx.lineWidth = 3;
+            sigCtx.lineCap = "round";
+
+            // Mouse Events
+            sigCanvas.onmousedown = startDraw;
+            sigCanvas.onmousemove = draw;
+            sigCanvas.onmouseup = stopDraw;
+
+            // Touch Events (For Mobile)
+            sigCanvas.addEventListener('touchstart', (e) => {
+                e.preventDefault(); // Stop scrolling while signing
+                const touch = e.touches[0];
+                const rect = sigCanvas.getBoundingClientRect();
+                startDraw({ clientX: touch.clientX, clientY: touch.clientY });
+            }, { passive: false });
+
+            sigCanvas.addEventListener('touchmove', (e) => {
+                e.preventDefault();
+                const touch = e.touches[0];
+                draw({ clientX: touch.clientX, clientY: touch.clientY });
+            }, { passive: false });
+
+            sigCanvas.addEventListener('touchend', stopDraw);
+        }
+
+        function getPos(e) {
+            const rect = sigCanvas.getBoundingClientRect();
+            return {
+                x: e.clientX - rect.left,
+                y: e.clientY - rect.top
+            };
+        }
+
+        function startDraw(e) {
+            isDrawing = true;
+            const pos = getPos(e);
+            sigCtx.beginPath();
+            sigCtx.moveTo(pos.x, pos.y);
+        }
+
+        function draw(e) {
+            if (!isDrawing) return;
+            const pos = getPos(e);
+            sigCtx.lineTo(pos.x, pos.y);
+            sigCtx.stroke();
+        }
+
+        function stopDraw() {
+            isDrawing = false;
+        }
+
+        function clearSignature() {
+            sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height);
+        }
+
+        // 3. Save & Download (Merging Layers)
+        async function downloadPDF() {
+            if (!pdfBytes) return;
+
+            // Convert Signature Canvas to PNG
+            const sigImage = sigCanvas.toDataURL('image/png');
+            
+            // Load PDF-Lib
+            const { PDFDocument } = PDFLib;
+            const pdfDoc = await PDFDocument.load(pdfBytes);
+            const pages = pdfDoc.getPages();
+            const firstPage = pages[0];
+
+            // Embed PNG
+            const pngImage = await pdfDoc.embedPng(sigImage);
+            
+            // Draw PNG onto PDF (Top-Left 0,0 matches because we overlay exactly)
+            const { width, height } = firstPage.getSize();
+            
+            // Note: Canvas and PDF might have different resolutions
+            // We draw the signature image to cover the *entire* page 
+            // because the canvas overlays the *entire* page.
+            // This preserves exact placement.
+            firstPage.drawImage(pngImage, {
+                x: 0,
+                y: 0,
+                width: width,
+                height: height,
+            });
+
+            // Save and Download
+            const pdfDataUri = await pdfDoc.saveAsBase64({ dataUri: true });
+            const link = document.createElement('a');
+            link.href = pdfDataUri;
+            link.download = 'signed_document.pdf';
+            link.click();
+        }
+    </script>
+</body>
+</html>
